@@ -40,7 +40,7 @@ written, its code, score, metrics, prediction verdict, acceptance), `rounds.json
 >
 > 1. Work in /home/ubuntu/helix_v5_run. Run `git pull` there. Check that `scripts/run_box.sh` exists and that the
 >    file `.env` exists there (don't print it).
-> 2. If /home/ubuntu/glass_nets doesn't exist, run `git clone --branch rosetta-v2 https://github.com/cybercryptixcoder/glass_nets /home/ubuntu/glass_nets`.
+> 2. If /home/ubuntu/glass_nets doesn't exist, run `git clone --depth 1 --branch rosetta-v2 https://github.com/cybercryptixcoder/glass_nets /home/ubuntu/glass_nets`.
 >    Then run `cd /home/ubuntu/glass_nets && git fetch -q origin && git checkout -q rosetta-v2 && git pull -q`, and
 >    check that `/home/ubuntu/glass_nets/evolve/black_box.py` exists. Don't change anything in /home/ubuntu/glass_nets.
 > 3. Start the job in the background, exactly like this (one command):
