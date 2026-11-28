@@ -25,6 +25,13 @@ constant function (R = 0.667).
 Helix's best is **0.9412521** (v7, continuing v4.7's warm run, generation 290). Before that it was 0.9408 (v4
 atlas-s1 by generation 50, which moved only in the 8th decimal place over generations 51–150).
 
+## Lean, November 28, 2026: researcher mode (off by default), first used on the glass_nets box
+
+`docs/design/RESEARCHER_MODE.md`. `--analyst`: an Analyst's diagnosis each generation and its notebook; planned
+experiments name a metric and a direction, checked by code. `--accept improve`: only programs that beat their base
+can be built on. Problems may return named metrics. Without the flags, lean is unchanged (its 17 tests pass). First
+problem: the glass_nets box on ARC's AlgZoo networks (`docs/jobs/BOX_JOB.md`; adapter in glass_nets `evolve/`).
+
 ## Lean, November 11-12, 2026: stores, traces and the Scout (the latest lean)
 
 - **Stores** (`docs/design/STORES_DESIGN.md`, `lean/stores.py`): a context store (facts, taken as true) and a guidance

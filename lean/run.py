@@ -57,12 +57,16 @@ def main(argv=None):
     ap.add_argument("--memory", choices=("atlas", "none"), default="atlas", help="atlas (v4's) or none (v4's Control)")
     ap.add_argument("--scout", action="store_true", help="the Scout: web, code and paper search each generation")
     ap.add_argument("--eval-workers", type=int, default=0, help="at most this many programs evaluated at once (0: no limit)")
+    ap.add_argument("--analyst", action="store_true", help="researcher mode: an Analyst's diagnosis each generation, "
+                    "and each planned experiment's prediction checked on a named metric (docs/design/RESEARCHER_MODE.md)")
+    ap.add_argument("--accept", choices=("all", "improve"), default="all",
+                    help="improve: only programs that beat their base (or seeds) can be built on")
     ap.add_argument("--fake", action="store_true")
     a = ap.parse_args(argv)
     params = {k: int(v) if v.lstrip("-").isdigit() else v for k, v in (p.split("=", 1) for p in a.param)}
     cfg = Config(problem=a.problem, params=params, rounds=a.rounds, planned=a.planned, mutations=a.mutations,
                  budget=a.budget, seed=a.seed, effort=a.effort, memory=a.memory, eval_workers=a.eval_workers,
-                 scout=a.scout)
+                 scout=a.scout, analyst=a.analyst, accept=a.accept)
     llm = None
     if a.fake:
         from lean.llm import FakeLLM

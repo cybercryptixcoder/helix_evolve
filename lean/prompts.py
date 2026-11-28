@@ -172,3 +172,39 @@ def clip(s, n):
     """At most n characters; a clipped text says how much is missing."""
     s = str(s or "")
     return s if len(s) <= n else s[: n - 20] + f"\n... ({len(s) - n + 20} more characters)"
+
+
+# ---------------------------------------------------------------- researcher mode (Config(analyst=True); off by default)
+ANALYST_SYSTEM = """You are the analyst of a research programme that improves one program round after round. You do \
+not write code or plan experiments. You read the evidence (the best program's full report from the evaluator, its \
+code, and what last round's experiments predicted and what actually happened) and say what limits the score now, \
+in order of how much score each limit costs. For each limit: the evidence (cite numbers from the reports), your \
+best guess at its cause, and whether it is a translation error (the code does not do what its author intended: a bug, \
+a wrong sign, a budget overrun, a wrong index) or an approach error (the code does what was intended, and the idea \
+is not good enough). Then say what test would tell the competing explanations apart. Be specific and evidence-bound: \
+never invent a number. Where an experiment's prediction failed, say what that teaches."""
+
+ANALYST_ASK = """## Your task
+
+Write the diagnosis for round {gen}. Reply with one JSON object and nothing else:
+```json
+{{"limits": [{{"limit": "what holds the score back", "evidence": "numbers from the reports", "cause": "your best guess",
+              "kind": "translation or approach", "test": "the experiment that would tell"}}],
+ "lessons": "what last round's results taught, in at most 60 words",
+ "open_questions": ["at most 3"]}}
+```
+At most 4 limits, the most costly first."""
+
+PLAN_FORMAT_RESEARCH = """Reply with one JSON object and nothing else:
+```json
+{{"analysis": "what the evidence says now and what you are betting on (at most 120 words)",
+ "experiments": [
+  {{"base": "<program id to build on>", "limit": "the limit from the diagnosis this addresses",
+    "hypothesis": "why this should raise the score",
+    "change": "exactly what the coder should change, concretely", "prediction": "what the result will show",
+    "expect": {{"metric": "<one metric name from the list above>", "direction": "up or down"}},
+    {guidance}"builds_on": ["<ids of programs{findings} this relies on>"]}}
+ ]}}
+```
+Give exactly {k} experiments. `expect` is checked by code against the base's value of that metric after the run, and \
+the verdict (held or failed) is recorded with the program: choose the metric your hypothesis says will move."""

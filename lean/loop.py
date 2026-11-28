@@ -61,6 +61,13 @@ class Config:
     mutation_plan: bool = False   # a mutation in two steps: a mutation planner (seeing what v4's mutator saw: its
                                   # parent, and the inspiration or the guidance; never the Atlas) chooses the change, then
                                   # the coder implements it; v4: one mutator decides and writes
+    # researcher mode (docs/design/RESEARCHER_MODE.md); every setting off by default, which is lean exactly
+    analyst: bool = False         # an Analyst reads the best program's full report and what last round's predictions
+                                  # said and did, and writes a diagnosis the planner plans from; each planned
+                                  # experiment names a metric and a direction, checked by code after the run
+    accept: str = "all"           # "improve": only programs that beat their base (or seeds) can be built on;
+                                  # "all": lean (any valid program can be a parent or a base)
+    notebook_rounds: int = 3      # how many earlier diagnoses the Analyst rereads (its notebook)
 
 
 THE_BASES = "the base's"
@@ -166,11 +173,94 @@ class Run:
 
     def plan_tail(self, k, findings):
         """The end of the planner's view: the guidance store (if any), the scout's items (if on), then the reply format
-        (call under the lock)."""
-        return (self.guidance.whole(self.archive, self.round_now)
+        (call under the lock). In researcher mode, the Analyst's diagnosis and the metrics a prediction may name come
+        first."""
+        fmt = P.PLAN_FORMAT_RESEARCH if self.cfg.analyst else P.PLAN_FORMAT
+        return ((self.diagnosis_block() if self.cfg.analyst else "")
+                + self.guidance.whole(self.archive, self.round_now)
                 + (self.scout.for_planner(self.round_now) if self.scout else "")
-                + P.PLAN_FORMAT.format(k=k, findings=findings, guidance=(S.FIELD if self.guidance else "")
-                                       + (W.FIELD if self.scout else "")))
+                + fmt.format(k=k, findings=findings, guidance=(S.FIELD if self.guidance else "")
+                             + (W.FIELD if self.scout else "")))
+
+    # ------------------------------------------------------------------ researcher mode
+    def eligible(self, p):
+        """Can p be built on? With accept="improve", only seeds and programs that beat their base."""
+        return p.valid and (self.cfg.accept != "improve" or p.role == "seed" or p.accepted)
+
+    def metric_list(self, b, n=40):
+        items = list((b.metrics or {}).items())[:n]
+        return ", ".join(f"{k} = {v:.4g}" if isinstance(v, (int, float)) else f"{k} = {v}" for k, v in items)
+
+    def diagnosis_block(self):
+        d = getattr(self, "diagnosis", None) or {}
+        b = self.archive.best()
+        lines = ["## The analyst's diagnosis (from the evidence; plan your experiments against these limits)"]
+        for i, lim in enumerate(d.get("limits") or [], 1):
+            if isinstance(lim, dict):
+                lines.append(f"{i}. {lim.get('limit', '')} | evidence: {lim.get('evidence', '')} | likely cause: "
+                             f"{lim.get('cause', '')} ({lim.get('kind', '')}) | test: {lim.get('test', '')}")
+        if d.get("lessons"):
+            lines.append(f"Lessons from last round: {d['lessons']}")
+        if d.get("open_questions"):
+            lines.append("Open questions: " + "; ".join(map(str, d["open_questions"])))
+        if b is not None and b.metrics:
+            lines.append(f"\nMetrics of the best program {b.id} (a prediction names one of these): {self.metric_list(b)}")
+        return "\n".join(lines) + "\n\n"
+
+    def last_round_lines(self, r):
+        """What last round's programs set out to do, what they predicted, and what happened (metric changes on their
+        base), for the Analyst."""
+        out = []
+        for p in sorted((q for q in self.archive.programs.values() if q.round == r - 1 and q.role != "seed"),
+                        key=lambda q: q.id):
+            base = self.archive.programs.get(p.parent)
+            head = f"- {p.line()} [{p.role}] idea: {short(p.idea, 200)}"
+            if p.plan.get("expect"):
+                head += f" | predicted {p.plan['expect']} -> {p.plan.get('verdict', 'unchecked')}"
+            out.append(head)
+            if p.valid and base is not None and base.metrics and p.metrics:
+                ch = sorted(((k, p.metrics[k] - base.metrics[k]) for k in p.metrics
+                             if k in base.metrics and isinstance(p.metrics[k], (int, float))
+                             and isinstance(base.metrics[k], (int, float)) and abs(p.metrics[k] - base.metrics[k]) > 1e-12),
+                            key=lambda kv: -abs(kv[1]))[:6]
+                if ch:
+                    out.append("    changed on its base: " + ", ".join(f"{k} {d:+.4g}" for k, d in ch))
+            elif not p.valid:
+                out.append(f"    failed: {short(p.error, 200)}")
+        return out
+
+    def analyse(self, r):
+        """The Analyst's diagnosis for round r (researcher mode). Its notebook: its own last diagnoses."""
+        b = self.archive.best()
+        notebook = [x for x in self._read("notebook.jsonl") if x["round"] < r][-self.cfg.notebook_rounds:]
+        nb = "\n".join(f"- round {x['round']}: limits {[l.get('limit') for l in (x.get('limits') or []) if isinstance(l, dict)]}; "
+                       f"lessons: {x.get('lessons', '')}" for x in notebook)
+        user = (f"{self.header()}\n## The best program so far: {b.line()}\nIts lineage: {self.archive.lineage_line(b.id)}\n"
+                "Its full report from the evaluator:\n" + "\n".join(f"  {l}" for l in b.feedback)
+                + f"\n```python\n{P.clip(b.code, self.clip['best'])}```\n\n## Last round's experiments and what happened\n"
+                + ("\n".join(self.last_round_lines(r)) or "(none yet)")
+                + (f"\n\n## Your earlier diagnoses (your notebook)\n{nb}" if nb else "")
+                + "\n\n" + P.ANALYST_ASK.format(gen=r))
+        js = P.extract_json(self.call("analyst", P.ANALYST_SYSTEM, user, 0.4, 6000, self.cfg.effort))
+        js = js if isinstance(js, dict) else {}
+        self.diagnosis = js
+        self._append("notebook.jsonl", {"round": r, "best_id": b.id, "best": b.score, **js})
+        return js
+
+    def check_prediction(self, p, parent):
+        exp = p.plan.get("expect") if isinstance(p.plan, dict) else None
+        if not isinstance(exp, dict) or not p.valid:
+            return
+        m, d = str(exp.get("metric", "")), str(exp.get("direction", "")).lower()
+        if m not in (p.metrics or {}) or m not in (parent.metrics or {}):
+            p.plan["verdict"] = f"unchecked (no metric {m!r})"
+            return
+        delta = float(p.metrics[m]) - float(parent.metrics[m])
+        held = delta > 1e-12 if d.startswith("up") else delta < -1e-12 if d.startswith("down") else None
+        p.plan["verdict"] = "unchecked (direction not up or down)" if held is None else ("held" if held else "failed")
+        p.plan["verdict_delta"] = delta
+        p.feedback = p.feedback[:1] + [f"Its prediction, {m} {d}: {p.plan['verdict']} ({parent.metrics[m]:.4g} -> "
+                                       f"{p.metrics[m]:.4g})"] + p.feedback[1:]
 
     def task_note(self, whose):
         return setting(self.problem, "task_note").format(budget=self.cfg.budget, whose=whose)
@@ -213,6 +303,12 @@ class Run:
         unknown or failed base goes to the best program; experiments still missing become "improve the best program".
         Returns (analysis, experiments, info)."""
         system = setting(self.problem, "planner_system").format(k=k, budget=self.cfg.budget)
+        if self.cfg.analyst:
+            try:
+                self.analyse(self.round_now)
+            except Exception as exc:                                     # noqa: BLE001  (never lose the run)
+                self.log(f"generation {self.round_now}: the analyst crashed: {exc}")
+                self.diagnosis = {}
         if self.atlas:
             user, info = self.atlas.plan_prompt(self.round_now, k, system)
         else:
@@ -230,6 +326,7 @@ class Run:
             best = self.archive.best()
             for e in (js.get("experiments") if isinstance(js.get("experiments"), list) else [])[:k]:
                 if isinstance(e, dict) and (e.get("change") or e.get("hypothesis")):
+                    raw = e
                     refs, cites, webs = e.get("builds_on"), S.ids(e.get("guidance")), W.ids(e.get("web"))
                     e = {x: str(e.get(x) or "").strip() for x in ("base", "hypothesis", "change", "prediction")}
                     e["builds_on"] = [str(x) for x in refs] if isinstance(refs, list) else ([str(refs)] if refs else [])
@@ -238,8 +335,11 @@ class Run:
                     if self.scout:
                         e["web"] = webs
                     b = self.archive.programs.get(e["base"])
-                    if b is None or not b.valid:
+                    if b is None or not self.eligible(b):
                         e["base_asked"], e["base"] = e["base"], best.id
+                    if self.cfg.analyst:
+                        e["expect"] = raw.get("expect") if isinstance(raw.get("expect"), dict) else {}
+                        e["limit"] = str(raw.get("limit") or "")
                     exps.append(e)
         while len(exps) < k:                       # an unreadable plan still spends the generation's budget
             exps.append({"base": best.id, "hypothesis": "(no plan: the planner's reply was unusable)",
@@ -337,6 +437,11 @@ class Run:
                                f"({res['delta']:+.9f})"] + res["feedback"][1:]
         p.valid, p.score, p.start_score, p.delta = res["valid"], res["score"], res["start_score"], res["delta"]
         p.feedback, p.error, p.cpu = res["feedback"], res["error"], res["cpu"]
+        p.metrics = res.get("metrics") or {}
+        p.accepted = bool(p.valid and parent.valid and p.score is not None and parent.score is not None
+                          and p.score > parent.score + 1e-12)
+        if self.cfg.analyst:
+            self.check_prediction(p, parent)
         with self.lock:
             return self.archive.add(p, res.get("construction"))
 
@@ -367,6 +472,7 @@ class Run:
         if not res["valid"]:
             raise RuntimeError(f"Code Zero failed: {res['error']} | " + " | ".join(res["feedback"][:6]))
         p.valid, p.score, p.feedback, p.cpu = True, res["score"], res["feedback"], res["cpu"]
+        p.metrics, p.accepted = res.get("metrics") or {}, True
         self.archive.add(p, res.get("construction"))
         self.log(f"generation 0: Code Zero scores {p.score:.9f}")
         # optional further starting programs (a problem's `extra_seeds`: [(idea, code), ...]); none by default, and
@@ -401,7 +507,7 @@ class Run:
                 self.scout.brief = {"deep": [], "wide": []}
                 scouted = {"error": str(exc)[:300]}
         rng = random.Random(self.cfg.seed * 7919 + r)
-        pool = [p for p in self.archive.programs.values() if p.valid and p.round < r]
+        pool = [p for p in self.archive.programs.values() if self.eligible(p) and p.round < r]
         parents = [self.archive.sample_parent(rng, pool) for _ in range(self.cfg.mutations)]
         top = self.archive.ranked()[:5]
         analysis, exps, info = "", [], {}

@@ -34,6 +34,8 @@ class Program:
     reply: str = ""                 # how its author's reply came: "full" (the whole program) or "edits", "+retry"
     trace: dict = field(default_factory=dict)   # for the traces: its task (which model calls made it), when it was
                                                 # evaluated (start, end, wall seconds)
+    metrics: dict = field(default_factory=dict)  # named numbers from the problem's own evaluator (researcher mode)
+    accepted: bool = False          # Config(accept="improve"): it beat its base, so it may be built on
 
     def line(self):
         """How the agents see a program: v4's words exactly (gen, deep/wide), with 9 digits instead of 6."""

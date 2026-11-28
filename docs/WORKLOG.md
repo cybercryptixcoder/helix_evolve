@@ -4,6 +4,26 @@ A running record of the work on Helix since the handoff: what was asked, what wa
 
 ---
 
+## November 28, 2026: researcher mode, and Helix evolving the glass_nets box on ARC's AlgZoo networks
+
+- **Asked (Shreyas, Nov 28):** point Helix at the glass_nets interpretability system (the "box": it explains a
+  network as a certified blueprint) and ARC's networks; make the box one file with an input and output contract; a
+  black-box evaluator; keep a change only when the evaluator's numbers improve; make Helix more of a researcher than
+  an optimiser; run 100 to 200 generations with DeepSeek Flash.
+- **Built (helix_evolve):** researcher mode in lean, every setting off by default (`docs/design/RESEARCHER_MODE.md`):
+  an Analyst's diagnosis each generation (limits, evidence, translation or approach error, the deciding test) and its
+  notebook; planned experiments that name a metric and a direction, checked by code (held or failed, on the program
+  and in its report); `--accept improve` (only programs that beat their base can be built on); problems may return
+  named metrics. The job `scripts/run_box.sh` and `docs/jobs/BOX_JOB.md` (with the prompt for Aether).
+- **Built (glass_nets, branch rosetta-v2, `evolve/`):** the box as one file (`explain(net, budget_seconds)`), its
+  toolkit, the sealed evaluator (the frozen intervention checker on held-out inputs; planted and random networks;
+  held-out networks for new bests, never shown to the agents), the problem adapter, and the evaluator's known cases.
+- **Tested live:** one generation; then the job end to end (two generations of 6 programs, 243 s and 144 s). lean's
+  own tests pass (17). No evolved box has beaten Code Zero yet (0.357); 3 of 8 checked predictions failed, none held.
+- **Next:** the run on the VM (`box_r1`, 200 generations), read with its held-out scores.
+
+---
+
 ## November 11-12, 2026: the stores, the Scout, and Helix against OpenEvolve
 
 - **Asked (Shreyas, Nov 11):** a context store and a refutable guidance store, lean and clean; a fair comparison with
