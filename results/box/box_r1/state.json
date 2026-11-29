@@ -1,0 +1,26 @@
+{
+ "round_done": 41,
+ "config": {
+  "problem": "evolve.helix_problem",
+  "params": {
+   "heldout_log": "/home/ubuntu/helix_v5_run/runs/box/box_r1/heldout.jsonl"
+  },
+  "rounds": 200,
+  "mutations": 3,
+  "planned": 3,
+  "budget": 15.0,
+  "seed": 1,
+  "effort": "low",
+  "mem_mb": 1500,
+  "scout": false,
+  "eval_workers": 2,
+  "memory": "atlas",
+  "inspiration": "programs",
+  "edits": false,
+  "mutation_plan": false,
+  "analyst": true,
+  "accept": "improve",
+  "notebook_rounds": 3
+ },
+ "t": 1795913825.6627147
+}
