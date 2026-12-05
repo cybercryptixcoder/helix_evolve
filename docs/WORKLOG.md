@@ -4,6 +4,21 @@ A running record of the work on Helix since the handoff: what was asked, what wa
 
 ---
 
+## December 5, 2026: box_r1's faults fixed
+
+- **From the VM's report on box_r1 (Nov 29, 46 generations):** a dead key passed preflight and generations 1 to 31
+  were empty replies recorded as failed programs; the sandbox couldn't import numpy on the VM and called it a CPU
+  kill; a stop request was retried as a crash and the run came back for 54 minutes; records were pushed only every
+  30 minutes.
+- **Fixed and tested live:** `lean/llm.py` sets `fatal` on a refused key or 8 failed calls in a row, and the loop
+  stops with exit 4 without recording that generation (tested with a dead key: stopped at generation 1); the job's
+  preflight requires a real answer and the same numpy in sandbox and tests; the stop trap covers the whole job and a
+  stop is never retried (tested); publish every generation, push every 10 minutes.
+- **Open, Shreyas's call:** plateau moves (equal score, different program) as buildable; selecting on the ARC-only
+  mean; a stall detector; a held-out gate on records.
+
+---
+
 ## November 28, 2026: researcher mode, and Helix evolving the glass_nets box on ARC's AlgZoo networks
 
 - **Asked (Shreyas, Nov 28):** point Helix at the glass_nets interpretability system (the "box": it explains a

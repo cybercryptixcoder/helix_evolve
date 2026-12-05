@@ -48,6 +48,9 @@ def _ssl_context():
 THINK_SECONDS = 600                  # a thinking call that runs longer is cut and retried without thinking (v4)
 
 
+FATAL_STREAK = 8
+
+
 class LLMError(RuntimeError):
     pass
 
@@ -70,6 +73,11 @@ class LLM:
         self.on_call = on_call
         self.calls = self.tokens_in = self.tokens_out = 0
         self._lock = threading.Lock()
+        # infrastructure faults (box_r1, Nov 29: a dead key returned "" for 31 generations and every failure read as
+        # "no program in the model's reply"): a refused key, or FATAL_STREAK failed calls in a row, sets `fatal`; the
+        # loop stops the run on it instead of recording infrastructure failures as search results
+        self.fatal = None
+        self._streak = 0
 
     def chat(self, role, system, user, temperature=0.7, max_tokens=8000, effort="none", meta=None):
         """The reply's text ("" if every attempt failed; the failure is logged)."""
@@ -141,6 +149,15 @@ class LLM:
                           "tokens_reasoning": reasoning, "finish": finish, "key": key[-4:], "t_start": round(t0, 3),
                           "seconds": round(time.time() - t0, 1), "temperature": temperature, "effort": effort,
                           "error": last, **(meta or {})})
+        with self._lock:
+            if last is None:
+                self._streak = 0
+            else:
+                self._streak += 1
+                if last.startswith(("HTTP 401", "HTTP 403")):
+                    self.fatal = f"the model refused the key ({last[:120]})"
+                elif self._streak >= FATAL_STREAK and not self.fatal:
+                    self.fatal = f"{self._streak} model calls in a row failed; the last: {last[:160]}"
         return "" if last is not None else text
 
     def _stream(self, key, body, max_seconds=None, tag=None):

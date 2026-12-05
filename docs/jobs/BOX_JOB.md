@@ -48,7 +48,7 @@ written, its code, score, metrics, prediction verdict, acceptance), `rounds.json
 > 4. Don't change any setting: other agents share this machine, and the job is sized for it.
 > 5. Wait about 12 minutes, then read the last 20 lines of `/home/ubuntu/helix_v5_run/box_r1.log` and of
 >    `/home/ubuntu/helix_v5_run/runs/box/box_r1/run.log` once. A good start shows, in order:
->    "== box evolution box_r1, started", "== preflight", "the evaluator's known cases pass (10 of 10)", "model: OK",
+>    "== box evolution box_r1, started", "== preflight", "the evaluator's known cases pass (10 of 10)", "model: OK", "sandbox numpy: <version>",
 >    "generation 0: Code Zero scores 0.357122868", and then "generation 1: best". A line starting with
 >    "preflight:" or a Traceback means the job stopped: report those lines exactly, and don't edit anything to fix it.
 > 6. Report what you saw (quote the lines), the output of `free -m` and `df -h /`, and
@@ -70,3 +70,14 @@ stop): the same start command. To extend: `GENS=300` (and `RESET_DEADLINE=1 HOUR
   prediction on a network the box failed on was unchecked (now every network reports every metric); `.remove` was
   banned and rejected a legitimate program (only numpy's file input and output are banned now; `os` and the like
   can't be imported at all).
+
+## Fixes after box_r1 (Dec 5, from the VM's fault report of Nov 29)
+
+- A dead key no longer passes: preflight requires the model to answer "OK" and prints the error if it doesn't; in the
+  run, a refused key (HTTP 401/403) or 8 failed calls in a row stops it at once (`STOPPED at generation N, not
+  recorded: ...`, exit 4, not retried), and that generation is dropped on resume. box_r1's generations 1 to 31 were
+  a dead key, not search results.
+- The sandbox imports the same numpy as the evaluator's tests (preflight checks and prints it); failures say what
+  happened (CPU limit, memory, import failure).
+- A stop is a stop: `kill -TERM <run_box.sh pid>` stops the run within seconds and is never retried (tested: stopped,
+  and nothing running 70 s later). Records are published every generation and pushed every 10 minutes.

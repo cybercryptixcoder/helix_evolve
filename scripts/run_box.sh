@@ -30,7 +30,7 @@ if [ -z "${BOX_SNAPSHOT:-}" ]; then              # run from a copy, so a git pul
 fi
 ROOT="$BOX_ROOT"; cd "$ROOT" || exit 3
 NAME="${NAME:-box_r1}"; GENS="${GENS:-200}"; HOURS="${HOURS:-30}"; BUDGET="${BUDGET:-15}"; SEED="${SEED:-1}"
-EVAL_SLOTS="${EVAL_SLOTS:-2}"; GLASS="${GLASS:-$HOME/glass_nets}"; PUSH="${PUSH:-1}"; PUSH_EVERY="${PUSH_EVERY:-1800}"
+EVAL_SLOTS="${EVAL_SLOTS:-2}"; GLASS="${GLASS:-$HOME/glass_nets}"; PUSH="${PUSH:-1}"; PUSH_EVERY="${PUSH_EVERY:-600}"
 MEM_MB="${MEM_MB:-1200}"; MIN_FREE_MB="${MIN_FREE_MB:-1500}"; RESET_DEADLINE="${RESET_DEADLINE:-0}"; MAX_RETRIES="${MAX_RETRIES:-3}"
 RUN="$ROOT/runs/box/$NAME"; RES="$ROOT/results/box/$NAME"
 export HELIX_EVAL_SLOTS="$EVAL_SLOTS" HELIX_SLOTS_DIR="$ROOT/runs/.slots" PYTHONPATH="$GLASS${PYTHONPATH:+:$PYTHONPATH}"
@@ -49,15 +49,26 @@ python3 -c "import numpy" || { echo "preflight: numpy is missing"; exit 3; }
 FREE_GB=$(df -Pk "$ROOT" | awk 'NR==2 {print int($4/1048576)}')
 [ "$FREE_GB" -ge 3 ] || { echo "preflight: only ${FREE_GB} GB of disk free (3 needed)"; exit 3; }
 (cd "$GLASS" && timeout 900 python3 evolve/test_black_box.py > /tmp/box_known_cases.log 2>&1) \
-  || { echo "preflight: the evaluator's known cases fail:"; tail -12 /tmp/box_known_cases.log; exit 3; }
+  || { echo "preflight: the evaluator's known cases fail:"; grep -A8 "FAIL" /tmp/box_known_cases.log | head -60; tail -5 /tmp/box_known_cases.log; exit 3; }
 echo "   the evaluator's known cases pass ($(grep -c PASS /tmp/box_known_cases.log) of $(grep -c 'PASS\|FAIL' /tmp/box_known_cases.log))"
 T="$(mktemp -d)"
 HELIX_SLOTS_DIR="$T/slots" timeout 900 python3 -m lean.run --problem evolve.helix_problem --out "$T/c" --rounds 1 \
   --planned 1 --mutations 1 --budget 5 --analyst --accept improve --fake > "$T/log" 2>&1 \
   || { echo "preflight: the crash test (fake model) failed:"; tail -15 "$T/log"; exit 3; }
 rm -rf "$T"
-python3 -c "from lean.llm import LLM; print('   model:', LLM().chat('preflight', 'One word.', 'Say OK.', max_tokens=20))" \
-  || { echo "preflight: the model can't be reached (.env with LUMINAL_API_KEYS?)"; exit 3; }
+# the model must actually answer (box_r1: chat() returned "" on a dead key and this check passed)
+python3 - <<'PY' || exit 3
+from lean.llm import LLM
+errs = []
+r = LLM(on_call=lambda c: errs.append(c.get("error"))).chat("preflight", "Answer with one word.", "Say OK.", max_tokens=20)
+if "ok" not in r.lower():
+    print(f"preflight: the model did not answer ({errs[-1] if errs else 'empty reply'}); check LUMINAL_API_KEYS in .env")
+    raise SystemExit(3)
+print("   model: OK")
+PY
+(cd "$GLASS" && python3 evolve/black_box.py --numpy) > /tmp/box_numpy.log 2>&1 \
+  || { echo "preflight: the sandbox can't import numpy and scipy, or sees a different numpy than the tests:"; cat /tmp/box_numpy.log; exit 3; }
+echo "   sandbox numpy: $(grep sandbox /tmp/box_numpy.log | cut -d' ' -f2)"
 if [ "$PUSH" = "1" ]; then
   git push --dry-run -q origin HEAD || { echo "preflight: can't push to GitHub"; exit 3; }
   git pull -q --rebase --autostash origin HEAD || { git rebase --abort 2>/dev/null; echo "preflight: can't bring the branch up to date"; exit 3; }
@@ -165,28 +176,39 @@ PY
 }
 
 [ -f "$RUN/state.json" ] && { echo "== catching up: pushing what an earlier start saved"; push "catch-up at $(date -u +%H:%M) UTC"; }
+STOP=""; PID=""
+# a stop request (TERM, INT, HUP to this script) stops the run and is never retried (box_r1: the trap sat inside the
+# retry loop, the stop was retried as a crash, and the run came back for 54 minutes)
+trap 'STOP=1; echo "== stop requested at $(date +%H:%M:%S)"; [ -n "$PID" ] && kill -TERM "$PID" 2>/dev/null' TERM INT HUP
 TRIES=0; STATUS=1
-while [ "$TRIES" -le "$MAX_RETRIES" ]; do
+while [ "$TRIES" -le "$MAX_RETRIES" ] && [ -z "$STOP" ]; do
   ionice -c 3 nice -n 10 python3 -u -m lean.run --problem evolve.helix_problem --param "heldout_log=$RUN/heldout.jsonl" \
     --out "$RUN" --rounds "$GENS" --budget "$BUDGET" --seed "$SEED" --analyst --accept improve \
     --eval-workers "$EVAL_SLOTS" >> "$RUN/run.log" 2>&1 &
   PID=$!
-  trap 'echo "== stop requested"; kill -TERM $PID 2>/dev/null' TERM INT HUP
-  LAST_PUSH=$(date +%s); LAST_PROG=0
-  while kill -0 $PID 2>/dev/null; do
-    sleep 20
+  LAST_PUSH=$(date +%s); LAST_PROG=0; LAST_ROUNDS=""
+  while kill -0 "$PID" 2>/dev/null; do
+    sleep 20 & wait $!
     NOW=$(date +%s)
+    R=$(wc -l < "$RUN/rounds.jsonl" 2>/dev/null || echo 0)
+    [ "$R" != "$LAST_ROUNDS" ] && { publish >/dev/null 2>&1; LAST_ROUNDS=$R; }        # every generation
     [ $((NOW - LAST_PROG)) -ge 600 ] && { progress; LAST_PROG=$NOW; }
     [ $((NOW - LAST_PUSH)) -ge "$PUSH_EVERY" ] && { push "progress at $(date -u +%H:%M) UTC"; LAST_PUSH=$NOW; }
   done
-  wait $PID; STATUS=$?
+  wait "$PID"; STATUS=$?; PID=""
+  [ -n "$STOP" ] && break
   [ "$STATUS" -eq 0 ] && break
+  if [ "$STATUS" -eq 4 ]; then
+    echo "== infrastructure fault, not retried:"; grep "STOPPED at generation" "$RUN/run.log" | tail -1; break
+  fi
   TRIES=$((TRIES + 1))
-  echo "== the run stopped with status $STATUS (try $TRIES of $MAX_RETRIES); its log ends:"; tail -5 "$RUN/run.log"
-  [ "$TRIES" -le "$MAX_RETRIES" ] && sleep 60
+  echo "== the run crashed with status $STATUS (try $TRIES of $MAX_RETRIES); its log ends:"; tail -5 "$RUN/run.log"
+  [ "$TRIES" -le "$MAX_RETRIES" ] && { sleep 60 & wait $!; }
 done
 progress
 push "end at $(date -u +%H:%M) UTC"
 DONE=$(python3 -c "import json; print(json.load(open('$RUN/state.json'))['round_done'])" 2>/dev/null || echo "?")
-if [ "$STATUS" -eq 0 ] && [ "$DONE" = "$GENS" ]; then echo "== all jobs done"
+if [ -n "$STOP" ]; then echo "== stopped by request after generation $DONE"; exit 0
+elif [ "$STATUS" -eq 4 ]; then echo "== stopped by an infrastructure fault after generation $DONE; fix it, then run this script again"; exit 4
+elif [ "$STATUS" -eq 0 ] && [ "$DONE" = "$GENS" ]; then echo "== all jobs done"
 else echo "== stopped before generation $((DONE + 1)) (status $STATUS); run this script again to continue it"; fi

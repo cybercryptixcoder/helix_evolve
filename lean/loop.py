@@ -552,6 +552,10 @@ class Run:
                "t_start": round(t0, 3), "t_end": round(time.time(), 3), **({"scout": scouted} if self.scout else {}),
                **(self.atlas.stats() if self.atlas else {})}
         self._append("rounds.jsonl", row)
+        fatal = getattr(self.llm, "fatal", None)
+        if fatal:      # an infrastructure fault: this generation is not a search result; it is dropped on resume
+            self.log(f"STOPPED at generation {r}, not recorded: {fatal}")
+            raise SystemExit(4)
         self.checkpoint(r)
         self.log(f"generation {r}: best {new_best.score:.9f} ({new_best.id}, {new_best.role})"
                  + (" RECORD" if row["record"] else "") + f"; {row['failed']}/{len(kids)} failed; "
